@@ -1,0 +1,954 @@
+function Reanimate()
+    if replicatesignal then
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "Reanimation";
+            Text = "Executor supported.";
+            Icon = "rbxthumb://type=Asset&id=13312017380&w=150&h=150"
+        })
+    else
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "Reanimation";
+            Text = "Executor is NOT supported.";
+            Icon = "rbxthumb://type=Asset&id=13312017380&w=150&h=150"
+        })
+        print("Android - FrostWare, Nebula, Delta")
+        print("iOS - Delta")
+        print("Windows - Synapse Z")
+        return
+    end
+    game.TestService.IsSleepAllowed = false
+    game:GetService("StarterGui"):SetCoreGuiEnabled(Enum.CoreGuiType.Health, false)
+    replicatesignal(game.Players.LocalPlayer.ConnectDiedSignalBackend)
+    
+    -- 死亡延迟（原代码是 game.Players.RespawnTime + .1）
+    wait(15) -- 可修改此值调整死亡延迟
+
+    -- ==================== 角色重振系统 (DoomBringer架构) ====================
+    
+    -- 配置常量
+    local Reanimate_Settings = {
+        Frequency = 6,
+        Amplification = 6,
+        FrontOffset = 2.5,
+    }
+
+    -- ==================== 全局变量 ====================
+    local Character = nil
+    local Rig = nil
+    local RigHumanoid = nil
+    local RigHumanoidRootPart = nil
+    local Humanoid = nil
+    local Aligns = {}              -- 部件对齐表 {Part0, Part1, Offset, LastPosition}
+    local Attachments = {}          -- 傀儡Attachment点
+    local Blacklist = {}            -- 黑名单部件
+    local Exceptions = {}           -- 例外部件
+    local Targets = {}              -- 投掷目标
+    local Highlights = {}           -- 高亮对象
+    local Tools = {}                 -- 工具表
+    local RigAccessories = {}        -- 傀儡配件
+    local RBXScriptConnections = {}  -- 连接表
+    local Enableds = {}              -- 禁用的脚本/GUI
+    local BindableEvent = nil
+    local IsRunning = false
+    local IsFirst = true
+    local LastTime = 0
+    local CameraCFrame = CFrame.identity
+
+    -- 配置变量（从Options传入）
+    local OptionsAccessories = {}
+    local OptionsRigTransparency = 1
+    local OptionsRigR15 = false
+    local OptionsRigSetHumanoidDescription = true
+    local OptionsRigSetCharacter = true
+    local OptionsTeleportXandZoffset = 0
+    local OptionsTeleportYoffset = -25
+    local OptionsDisableScripts = true
+    local OptionsDisableScreenGUIs = false
+    local OptionsFlingEnabled = false
+    local OptionsFlingToolFling = true
+    local OptionsFlingTimeout = 0
+    local OptionsFlingVelocity = Vector3.new(0, 0, 0)
+    local OptionsFlingHighlightTargets = false
+    local OptionsHatDrop = false
+    local OptionsHideCharacter = Vector3.new(0, -30, 0)
+    local OptionsBreakJointsDelay = 0.22
+    local OptionsClickFling = false
+    local OptionsSetCharacter = true
+    local OptionsParentCharacter = true
+    local OptionsSetCameraSubject = true
+    local OptionsSetCameraType = true
+    local OptionsTeleportRadius = 12
+
+    -- ==================== 工具函数 ====================
+    local function BreakJoints(Parent)
+        for _, Instance in pairs(Parent:GetDescendants()) do
+            if Instance:IsA("JointInstance") then
+                Instance:Destroy()
+            end
+        end
+    end
+
+    local function FindFirstChildOfClassAndName(Parent, ClassName, Name)
+        for _, Instance in pairs(Parent:GetChildren()) do
+            if Instance:IsA(ClassName) and Instance.Name == Name then
+                return Instance
+            end
+        end
+    end
+
+    local function WaitForChildOfClassAndName(Parent, ClassName, Name)
+        local Instance = FindFirstChildOfClassAndName(Parent, ClassName, Name)
+        while not Instance and typeof(Parent) == "Instance" do
+            Parent.ChildAdded:Wait()
+            Instance = FindFirstChildOfClassAndName(Parent, ClassName, Name)
+        end
+        return Instance
+    end
+
+    local function WaitForChildOfClass(Parent, ClassName)
+        local Instance = Parent:FindFirstChildOfClass(ClassName)
+        while not Instance do
+            Parent.ChildAdded:Wait()
+            Instance = Parent:FindFirstChildOfClass(ClassName)
+        end
+        return Instance
+    end
+
+    local function Invisible(Instance)
+        if Instance:IsA("BasePart") or Instance:IsA("Decal") then
+            Instance.Transparency = OptionsRigTransparency
+        elseif Instance:IsA("ForceField") or Instance:IsA("Explosion") then
+            Instance.Visible = false
+        elseif Instance:IsA("ParticleEmitter") or Instance:IsA("Fire") or Instance:IsA("Sparkles") then
+            Instance.Enabled = false
+        end
+    end
+
+    -- ==================== 相机控制 ====================
+    local function OnCurrentCameraChanged()
+        local Camera = workspace.CurrentCamera
+        if Camera and RigHumanoid then
+            if OptionsSetCameraSubject then
+                Camera.CameraSubject = RigHumanoid
+            end
+            if OptionsSetCameraType and Camera.CameraType ~= Enum.CameraType.Track then
+                Camera.CameraType = Enum.CameraType.Track
+            end
+        end
+    end
+
+    -- ==================== 投掷功能 ====================
+    local function Fling(Target)
+        if typeof(Target) == "Instance" then
+            if Target:IsA("Humanoid") then
+                Target = Target.Parent
+            end
+            if Target.Parent and Target.Parent:IsA("Accessory") then
+                Target = Target:FindFirstAncestorOfClass("Model")
+            end
+            if Target:IsA("Model") then
+                Target = FindFirstChildOfClassAndName(Target, "BasePart", "HumanoidRootPart")
+            end
+            if Target:IsA("BasePart") then
+                for _, Table in pairs(Targets) do
+                    if Table.Target == Target then return end
+                end
+                local Highlight = nil
+                if OptionsFlingHighlightTargets then
+                    Highlight = Instance.new("Highlight")
+                    Highlight.Adornee = Target.Parent
+                    Highlight.Parent = Target.Parent
+                    table.insert(Highlights, Highlight)
+                end
+                table.insert(Targets, {Target = Target, Highlight = Highlight, Time = os.clock()})
+            end
+        end
+    end
+
+    -- ==================== 输入处理 ====================
+    local function OnInputBegan(InputObject)
+        if OptionsClickFling and (InputObject.UserInputType == Enum.UserInputType.MouseButton1 or InputObject.UserInputType == Enum.UserInputType.Touch) then
+            local Target = game:GetService("Players").LocalPlayer:GetMouse().Target
+            if Target and not Target.Anchored then
+                local Model = Target.Parent
+                if Model:IsA("Model") and Model:FindFirstChildOfClass("Humanoid") then
+                    local HumanoidRootPart = FindFirstChildOfClassAndName(Model, "BasePart", "HumanoidRootPart")
+                    if HumanoidRootPart then
+                        Fling(HumanoidRootPart)
+                    end
+                else
+                    Fling(Target)
+                end
+            end
+        end
+    end
+
+    -- ==================== 后代部件处理（核心对齐逻辑）====================
+    local function DescendantAdded(Descendant)
+        if Descendant:IsA("Attachment") then
+            local Handle = Descendant.Parent
+            if Handle:IsA("BasePart") then
+                local AttachmentsAttachment = Attachments[Descendant.Name]
+                if AttachmentsAttachment then
+                    -- 获取MeshId和TextureId
+                    local MeshId, TextureId = "", ""
+                    if Handle:IsA("MeshPart") then
+                        MeshId = Handle.MeshId
+                        TextureId = Handle.TextureID
+                    else
+                        local SpecialMesh = Handle:FindFirstChildOfClass("SpecialMesh")
+                        if SpecialMesh then
+                            MeshId = SpecialMesh.MeshId
+                            TextureId = SpecialMesh.TextureId
+                        end
+                    end
+
+                    -- 1. 尝试在预设配件表中查找
+                    for _, Table in pairs(OptionsAccessories) do
+                        if string.find(MeshId, Table.MeshId or "") and string.find(TextureId, Table.TextureId or "") then
+                            local Instance = FindFirstChildOfClassAndName(Rig, "BasePart", Table.Name)
+                            local AlternativeInstance = false
+                            
+                            if not Instance and Table.AlternativeName then
+                                Instance = FindFirstChildOfClassAndName(Rig, "BasePart", Table.AlternativeName)
+                                AlternativeInstance = true
+                            end
+
+                            if Instance and not Blacklist[Instance] then
+                                if Table.Blacklist then
+                                    Blacklist[Instance] = true
+                                end
+                                
+                                BreakJoints(Handle)
+                                table.insert(Aligns, {
+                                    Part0 = Handle,
+                                    Part1 = Instance,
+                                    Offset = (AlternativeInstance and Table.AllowAlternativeCFrame and Table.AlternativeCFrame) or Table.CoordinateFrame or CFrame.identity,
+                                    LastPosition = Instance.Position
+                                })
+                                return
+                            end
+                        end
+                    end
+
+                    -- 2. 尝试在已有Rig配件中查找
+                    for _, Table in pairs(RigAccessories) do
+                        if typeof(Table.Handle) == "Instance" and Table.MeshId == MeshId and Table.TextureId == TextureId then
+                            BreakJoints(Handle)
+                            table.insert(Aligns, {
+                                Part0 = Handle,
+                                Part1 = Table.Handle,
+                                LastPosition = Table.Handle.Position
+                            })
+                            return
+                        end
+                    end
+
+                    -- 3. 克隆新配件到Rig
+                    local Accessory = Handle.Parent
+                    if Accessory:IsA("Accessory") then
+                        local AccessoryClone = Instance.new("Accessory")
+                        AccessoryClone.Name = Accessory.Name
+                        
+                        local HandleClone = Handle:Clone()
+                        Invisible(HandleClone)
+                        BreakJoints(HandleClone)
+                        HandleClone.Parent = AccessoryClone
+
+                        local Weld = Instance.new("Weld")
+                        Weld.Name = "AccessoryWeld"
+                        Weld.C0 = Descendant.CFrame
+                        Weld.C1 = AttachmentsAttachment.CFrame
+                        Weld.Part0 = HandleClone
+                        Weld.Part1 = AttachmentsAttachment.Parent
+                        Weld.Parent = HandleClone
+
+                        table.insert(RigAccessories, {
+                            Handle = HandleClone,
+                            MeshId = MeshId,
+                            TextureId = TextureId
+                        })
+
+                        table.insert(Aligns, {
+                            Part0 = Handle,
+                            Part1 = HandleClone,
+                            LastPosition = HandleClone.Position
+                        })
+
+                        AccessoryClone.Parent = Rig
+                    end
+                end
+            end
+        elseif Descendant:IsA("BasePart") then
+            Descendant.CanQuery = false
+        elseif OptionsHatDrop and Descendant:IsA("Accoutrement") then
+            -- 帽子掉落逻辑
+            local Handle = Descendant:FindFirstChildOfClass("BasePart")
+            if Handle then
+                Handle.CanCollide = true
+                Handle.Anchored = false
+            end
+        end
+    end
+
+    -- ==================== 角色添加处理 ====================
+    local function OnCharacterAdded(NewCharacter)
+        if NewCharacter == Rig then return end
+        Character = NewCharacter
+        
+        -- 清理上一轮数据
+        Aligns = {}
+        Blacklist = {}
+        Tools = {}
+        
+        -- 处理工具投掷
+        if OptionsFlingToolFling then
+            for _, Backpack in pairs(game:GetService("Players").LocalPlayer:GetChildren()) do
+                if Backpack:IsA("Backpack") then
+                    for _, Tool in pairs(Backpack:GetChildren()) do
+                        if Tool:IsA("Tool") then
+                            local Handle = FindFirstChildOfClassAndName(Tool, "BasePart", "Handle")
+                            if Handle then
+                                Tools[Tool] = Handle
+                                Tool.Parent = Character
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- 禁用角色部件碰撞
+        for _, v in pairs(Character:GetDescendants()) do
+            if v:IsA("BasePart") then
+                task.spawn(function()
+                    while v and v.Parent do
+                        pcall(function()
+                            v.CanCollide = false
+                            v.Massless = true
+                        end)
+                        task.wait()
+                    end
+                end)
+            end
+        end
+
+        -- 如果设置了SetCharacter，将玩家角色设置为Rig
+        if OptionsRigSetCharacter then
+            task.spawn(function()
+                task.wait()
+                game:GetService("Players").LocalPlayer.Character = Rig
+            end)
+        end
+
+        -- 处理现有后代
+        CameraCFrame = workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CameraCFrame
+        for _, Instance in pairs(Character:GetDescendants()) do
+            DescendantAdded(Instance)
+        end
+
+        -- 连接后代添加事件
+        table.insert(RBXScriptConnections, Character.DescendantAdded:Connect(DescendantAdded))
+
+        -- 获取Humanoid和RootPart
+        Humanoid = WaitForChildOfClass(Character, "Humanoid")
+        local HumanoidRootPart = WaitForChildOfClassAndName(Character, "BasePart", "HumanoidRootPart")
+
+        -- 首次初始化
+        if IsFirst and HumanoidRootPart then
+            OnCurrentCameraChanged()
+            RigHumanoidRootPart.CFrame = HumanoidRootPart.CFrame
+            IsFirst = false
+            
+            -- 应用外观描述
+            if OptionsRigSetHumanoidDescription and RigHumanoid and Humanoid then
+                pcall(function()
+                    local Description = Humanoid:GetAppliedDescription()
+                    Description.HatAccessory = ""
+                    Description.BackAccessory = ""
+                    Description.FaceAccessory = ""
+                    Description.HairAccessory = ""
+                    Description.NeckAccessory = ""
+                    Description.FrontAccessory = ""
+                    Description.WaistAccessory = ""
+                    Description.ShouldersAccessory = ""
+                    RigHumanoid:ApplyDescription(Description)
+                end)
+            end
+        end
+
+        -- 处理投掷目标
+        if HumanoidRootPart then
+            for i, TargetData in pairs(Targets) do
+                if not HumanoidRootPart then break end
+                
+                Humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+                local Target = TargetData.Target
+                local Timeout = TargetData.Time + OptionsFlingTimeout
+                local LastPosition = Target.Position
+                
+                while Target and HumanoidRootPart do
+                    if os.clock() > Timeout then break end
+                    
+                    local Position = Target.Position
+                    local LinearVelocity = (Position - LastPosition) / (os.clock() - LastTime)
+                    if LinearVelocity.Magnitude > 50 then break end
+                    
+                    LastPosition = Position
+                    HumanoidRootPart.AssemblyAngularVelocity = OptionsFlingVelocity
+                    HumanoidRootPart.AssemblyLinearVelocity = OptionsFlingVelocity
+                    HumanoidRootPart.CFrame = Target.CFrame * CFrame.new(0, 0, 4 * math.sin(os.clock() * 30)) * 
+                        CFrame.Angles(math.random(-360, 360), math.random(-360, 360), math.random(-360, 360)) + (LinearVelocity * 0.5)
+                    
+                    task.wait()
+                end
+
+                if TargetData.Highlight then
+                    TargetData.Highlight:Destroy()
+                end
+                Targets[i] = nil
+            end
+
+            Humanoid:ChangeState(Enum.HumanoidStateType.Running)
+
+            -- 隐藏角色
+            if OptionsHideCharacter then
+                HumanoidRootPart.CFrame = RigHumanoidRootPart.CFrame + OptionsHideCharacter
+            end
+
+            -- 传送半径效果
+            if OptionsTeleportRadius > 0 then
+                HumanoidRootPart.CFrame = RigHumanoidRootPart.CFrame + 
+                    Vector3.new(math.random(-OptionsTeleportRadius, OptionsTeleportRadius), 0, math.random(-OptionsTeleportRadius, OptionsTeleportRadius))
+            end
+        end
+
+        -- 延迟后断开关节
+        task.wait(OptionsBreakJointsDelay)
+        if Character then
+            BreakJoints(Character)
+            if Humanoid then
+                Humanoid:ChangeState(Enum.HumanoidStateType.Dead)
+            end
+        end
+    end
+
+    -- ==================== 后模拟更新 ====================
+    local function OnPostSimulation()
+        -- 设置超大仿真半径
+        sethiddenproperty(game:GetService("Players").LocalPlayer, "SimulationRadius", 2147483647)
+        
+        local CurrentTime = os.clock()
+        local DeltaTime = CurrentTime - LastTime
+        LastTime = CurrentTime
+
+        -- 抗睡眠值
+        local AntiSleep = Vector3.new(0, 0, 0.002 * math.sin(CurrentTime * 25))
+        local SpeedFactor = 29 + math.sin(CurrentTime)
+
+        -- 更新所有对齐部件
+        for _, Align in pairs(Aligns) do
+            local Part0 = Align.Part0
+            local Part1 = Align.Part1
+            
+            if Part0 and Part1 and #Part0:GetJoints() == 0 and Part0.ReceiveAge == 0 then
+                Part0.AssemblyAngularVelocity = Vector3.zero
+                
+                local Position = Part1.Position
+                local LinearVelocity = ((Align.LastPosition - Position) / DeltaTime) * SpeedFactor
+                Align.LastPosition = Position
+                
+                Part0.AssemblyLinearVelocity = Vector3.new(LinearVelocity.X, SpeedFactor, LinearVelocity.Z)
+                Part0.CFrame = Part1.CFrame * (Align.Offset or CFrame.identity) + AntiSleep
+            end
+        end
+
+        -- 处理工具投掷效果
+        local Mouse = game:GetService("Players").LocalPlayer:GetMouse()
+        local Holding = game:GetService("UserInputService"):IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+        
+        for Tool, BasePart in pairs(Tools) do
+            if BasePart and BasePart.ReceiveAge == 0 and #BasePart:GetJoints() == 0 then
+                BasePart.CanCollide = false
+                BasePart.AssemblyAngularVelocity = Vector3.new(9e9, 9e9, 9e9)
+                BasePart.AssemblyLinearVelocity = Vector3.new(9e9, 9e9, 9e9)
+
+                if Holding then
+                    BasePart.CFrame = Mouse.Hit * CFrame.Angles(math.random(-360, 360), math.random(-360, 360), math.random(-360, 360))
+                elseif RigHumanoidRootPart then
+                    BasePart.CFrame = RigHumanoidRootPart.CFrame * CFrame.new(0, -5, 0) * 
+                        CFrame.Angles(math.random(-360, 360), math.random(-360, 360), math.random(-360, 360))
+                end
+            end
+        end
+
+        -- 移动同步
+        if RigHumanoid and Humanoid then
+            RigHumanoid.Jump = Humanoid.Jump
+            RigHumanoid:Move(Humanoid.MoveDirection)
+        end
+
+        -- 重置按钮回调
+        if BindableEvent then
+            pcall(game:GetService("StarterGui").SetCore, game:GetService("StarterGui"), "ResetButtonCallback", BindableEvent)
+        end
+    end
+
+    -- ==================== 停止函数 ====================
+    local function Stop()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "Reanimation";
+            Text = "Player has reset.";
+            Icon = "rbxthumb://type=Asset&id=13312017380&w=150&h=150"
+        })
+
+        -- 断开所有连接
+        for _, Connection in pairs(RBXScriptConnections) do
+            Connection:Disconnect()
+        end
+
+        -- 清理高亮
+        for _, Highlight in pairs(Highlights) do
+            Highlight:Destroy()
+        end
+
+        -- 恢复禁用的脚本/GUI
+        for Instance, State in pairs(Enableds) do
+            Instance.Enabled = State
+        end
+
+        -- 清理数据
+        Aligns = {}
+        Attachments = {}
+        Blacklist = {}
+        Targets = {}
+        Highlights = {}
+        RBXScriptConnections = {}
+        
+        if Rig then
+            Rig:Destroy()
+        end
+        
+        if BindableEvent then
+            BindableEvent:Destroy()
+        end
+
+        pcall(game:GetService("StarterGui").SetCore, game:GetService("StarterGui"), "ResetButtonCallback", true)
+    end
+
+    -- ==================== 启动函数 ====================
+    local function Start(Options)
+        Options = Options or {}
+        
+        -- 解析配置
+        OptionsAccessories = Options.Accessories or {}
+        OptionsRigTransparency = Options.Rig and Options.Rig.Transparency or 1
+        OptionsRigR15 = Options.Rig and Options.Rig.R15 or false
+        OptionsRigSetHumanoidDescription = Options.Rig and Options.Rig.SetHumanoidDescription or true
+        OptionsRigSetCharacter = Options.Rig and Options.Rig.SetCharacter or true
+        OptionsTeleportXandZoffset = Options.Teleport and Options.Teleport.XandZoffset or 0
+        OptionsTeleportYoffset = Options.Teleport and Options.Teleport.Yoffset or -25
+        OptionsHideCharacter = Options.HideCharacter or Vector3.new(0, -30, 0)
+        OptionsBreakJointsDelay = Options.BreakJointsDelay or 0.22
+        OptionsClickFling = Options.ClickFling or false
+        OptionsSetCharacter = Options.SetCharacter or true
+        OptionsParentCharacter = Options.ParentCharacter or true
+        OptionsSetCameraSubject = Options.SetCameraSubject or true
+        OptionsSetCameraType = Options.SetCameraType or true
+        OptionsTeleportRadius = Options.TeleportRadius or 12
+        OptionsHatDrop = Options.HatDrop or false
+        
+        -- 投掷配置
+        OptionsFlingEnabled = Options.Fling and Options.Fling.Enabled or false
+        OptionsFlingToolFling = Options.Fling and Options.Fling.ToolFling or true
+        OptionsFlingTimeout = Options.Fling and Options.Fling.Timeout or 0
+        OptionsFlingVelocity = Options.Fling and Options.Fling.Velocity or Vector3.new(0, 0, 0)
+        OptionsFlingHighlightTargets = Options.Fling and Options.Fling.HighlightTargets or false
+        
+        -- 禁用配置
+        OptionsDisableScripts = Options.Disable and Options.Disable.Scripts or true
+        OptionsDisableScreenGUIs = Options.Disable and Options.Disable.GUIs or false
+
+        -- 创建傀儡角色
+        Rig = OptionsRigR15 and 
+            game:GetService("Players"):CreateHumanoidModelFromUserId(5532894300) or 
+            game:GetService("Players"):CreateHumanoidModelFromUserId(5532891747)
+        
+        Rig.Name = "non"
+        
+        -- 创建锤子部件
+        local Hammer = Instance.new("Part")
+        Hammer.Name = "Reanimate_Hammer"
+        Hammer.CanCollide = false
+        Hammer.Transparency = 1
+        Hammer.Size = Vector3.new(0, 0, 0)
+        Hammer.Parent = Rig
+        
+        local HammerWeld = Instance.new("Weld")
+        HammerWeld.Part0 = Rig:FindFirstChild("Right Arm") or Rig:FindFirstChild("RightHand")
+        HammerWeld.Part1 = Hammer
+        HammerWeld.Parent = Rig
+
+        -- 禁用Rig部件碰撞
+        for _, v in pairs(Rig:GetDescendants()) do
+            if v:IsA("BasePart") then
+                task.spawn(function()
+                    while v and v.Parent do
+                        pcall(function()
+                            v.CanCollide = false
+                            v.CanQuery = false
+                        end)
+                        task.wait()
+                    end
+                end)
+            end
+        end
+
+        RigHumanoid = Rig.Humanoid
+        RigHumanoidRootPart = Rig.HumanoidRootPart
+        Rig.Parent = workspace
+
+        -- 收集Attachment并设置透明度
+        for _, Instance in pairs(Rig:GetDescendants()) do
+            if Instance:IsA("Attachment") then
+                Attachments[Instance.Name] = Instance
+            else
+                Invisible(Instance)
+            end
+        end
+
+        -- 重置按钮回调
+        BindableEvent = Instance.new("BindableEvent")
+        BindableEvent.Event:Connect(Stop)
+
+        -- 相机设置
+        table.insert(RBXScriptConnections, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(OnCurrentCameraChanged))
+        OnCurrentCameraChanged()
+
+        -- 角色添加处理
+        local CurrentCharacter = game:GetService("Players").LocalPlayer.Character
+        if CurrentCharacter then
+            OnCharacterAdded(CurrentCharacter)
+            Hammer.Anchored = false
+        end
+        table.insert(RBXScriptConnections, game:GetService("Players").LocalPlayer.CharacterAdded:Connect(OnCharacterAdded))
+
+        -- 投掷输入
+        if OptionsFlingEnabled then
+            table.insert(RBXScriptConnections, game:GetService("UserInputService").InputBegan:Connect(OnInputBegan))
+        end
+
+        -- 运行服务连接
+        LastTime = os.clock()
+        table.insert(RBXScriptConnections, game:GetService("RunService").PostSimulation:Connect(OnPostSimulation))
+
+        return {
+            Rig = Rig,
+            Options = Options,
+            Fling = Fling,
+            Stop = Stop
+        }
+    end
+
+    -- ==================== 执行启动 ====================
+    Start({
+        Accessories = {
+            -- Free Rig
+            {
+                Blacklist = true,
+                Name = "Torso",
+                AlternativeName = "UpperTorso",
+                MeshId = "4819720316",
+                TextureId = "4819722776",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 0, -0.25),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Right Arm",
+                AlternativeName = "RightLowerArm",
+                MeshId = "3030546036",
+                TextureId = "3033903209",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(-1.57, 0, -1.57),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Left Arm",
+                AlternativeName = "LeftLowerArm",
+                MeshId = "3030546036",
+                TextureId = "3360978739",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(-1.57, 0, 1.57),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Right Leg",
+                AlternativeName = "RightLowerLeg",
+                MeshId = "3030546036",
+                TextureId = "3033898741",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(-1.57, 0, -1.57),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Left Leg",
+                AlternativeName = "LeftLowerLeg",
+                MeshId = "3030546036",
+                TextureId = "3409604993",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(-1.57, 0, 1.57),
+                AlternativeCFrame = CFrame.identity
+            },
+            -- Cheap Paid Rig
+            {
+                Blacklist = true,
+                Name = "Right Arm",
+                AlternativeName = "RightLowerArm",
+                MeshId = "12344206657",
+                TextureId = "12344206675",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.new(-0.095, 0, 0) * CFrame.Angles(-2, 0, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Left Arm",
+                AlternativeName = "LeftLowerArm",
+                MeshId = "12344207333",
+                TextureId = "12344207341",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.new(0.095, 0, 0) * CFrame.Angles(-2, 0, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Right Leg",
+                AlternativeName = "RightLowerLeg",
+                MeshId = "11263221350",
+                TextureId = "11263219250",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(1.57, -1.57, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Left Leg",
+                AlternativeName = "LeftLowerLeg",
+                MeshId = "11159370334",
+                TextureId = "11159284657",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(1.57, 1.57, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            -- Mesh Rig
+            {
+                Blacklist = true,
+                Name = "Torso",
+                AlternativeName = "UpperTorso",
+                MeshId = "127552124837034",
+                TextureId = "131014325980101",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 0, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Right Arm",
+                AlternativeName = "RightLowerArm",
+                MeshId = "121304376791439",
+                TextureId = "131014325980101",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 0, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Left Arm",
+                AlternativeName = "LeftLowerArm",
+                MeshId = "117287001096396",
+                TextureId = "120169691545791",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 0, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Right Leg",
+                AlternativeName = "RightLowerLeg",
+                MeshId = "121304376791439",
+                TextureId = "131014325980101",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 0, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Left Leg",
+                AlternativeName = "LeftLowerLeg",
+                MeshId = "117287001096396",
+                TextureId = "120169691545791",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 0, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            -- (OLD) Noob Rig
+            {
+                Blacklist = true,
+                Name = "Torso",
+                AlternativeName = "UpperTorso",
+                MeshId = "18640899369",
+                TextureId = "18640899481",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.identity,
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Right Arm",
+                AlternativeName = "RightLowerArm",
+                MeshId = "18640914129",
+                TextureId = "18640914168",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 1.57, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Left Arm",
+                AlternativeName = "LeftLowerArm",
+                MeshId = "18640914129",
+                TextureId = "18640914168",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 1.57, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Right Leg",
+                AlternativeName = "RightLowerLeg",
+                MeshId = "18640901641",
+                TextureId = "18640901676",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 1.57, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Left Leg",
+                AlternativeName = "LeftLowerLeg",
+                MeshId = "18640901641",
+                TextureId = "18640901676",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 1.57, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+            -- (OLD) Accurate Paid Rig
+            {
+                Blacklist = true,
+                Name = "Torso",
+                AlternativeName = "UpperTorso",
+                MeshId = "14241018198",
+                TextureId = "14251599953",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.identity,
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Right Arm",
+                AlternativeName = "RightLowerArm",
+                MeshId = "17374767929",
+                TextureId = "17374768001",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 1.57, 1.57),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Left Arm",
+                AlternativeName = "LeftLowerArm",
+                MeshId = "17374767929",
+                TextureId = "17374768001",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 1.57, 1.57),
+                AlternativeCFrame = CFrame.identity
+            },	
+            {
+                Blacklist = true,
+                Name = "Right Leg",
+                AlternativeName = "RightLowerLeg",
+                MeshId = "17387586286",
+                TextureId = "17387586304",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 1.57, 1.57),
+                AlternativeCFrame = CFrame.identity
+            },
+            {
+                Blacklist = true,
+                Name = "Left Leg",
+                AlternativeName = "LeftLowerLeg",
+                MeshId = "17387586286",
+                TextureId = "17387586304",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.Angles(0, 1.57, 1.57),
+                AlternativeCFrame = CFrame.identity
+            },
+            -- Free Sword
+            {
+                Blacklist = true,
+                Name = "Handle",
+                AlternativeName = "Weapon",
+                MeshId = "7547179386",
+                TextureId = "7547152243",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.new(0, -0.55, -1.45) * CFrame.Angles(1.25, 1.65, 1),
+                AlternativeCFrame = CFrame.identity
+            },
+            -- Paid Sword
+            {
+                Blacklist = true,
+                Name = "Handle",
+                AlternativeName = "Weapon",
+                MeshId = "5254583415",
+                TextureId = "5268538095",
+                AllowAlternativeCFrame = false,
+                CoordinateFrame = CFrame.new(0.1, -0.9, -3.9) * CFrame.Angles(-3.9, 0, 0),
+                AlternativeCFrame = CFrame.identity
+            },
+        },
+        Rig = {
+            Transparency = 1,
+            R15 = false,
+            SetHumanoidDescription = true,
+            SetCharacter = true
+        },
+        HideCharacter = Vector3.new(0, -25, 0),
+        BreakJointsDelay = 0.22,
+        ClickFling = false,
+        SetCharacter = true,
+        ParentCharacter = true,
+        SetCameraSubject = true,
+        SetCameraType = true,
+        TeleportRadius = 0,
+        HatDrop = false,
+        Fling = {
+            Enabled = false,
+            ToolFling = true,
+            Timeout = 0,
+            Velocity = Vector3.new(0, 0, 0),
+            HighlightTargets = false
+        },
+        Disable = {
+            Scripts = true,
+            GUIs = false
+        }
+    })
+end
+
+Reanimate()
+loadstring(game:HttpGet("https://gist.githubusercontent.com/axelinharlem182/33cccb54a183353f921794cee9bb9178/raw/6cdeef8eb23396f4c9bc89509845e4a5d299d5ff/SOURCE%2520%25232"))()
